@@ -1,0 +1,4 @@
+interface:
+  display_name: "Thesis Starter 论文助手"
+  short_description: "接入学校模板，编译审查论文，同步文献，备份并迁移 Word 正文"
+  default_prompt: "请用 $thesis-starter 检查我的学校模板和编译环境，创建或接入论文工程，并验证 PDF 和格式审查报告。"

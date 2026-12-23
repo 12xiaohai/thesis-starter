@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import {spawnSync} from 'node:child_process'
+import {home,has,join,read,write,exists,json} from '../scripts/core.mjs'
+
+const base=fs.mkdtempSync(join(os.tmpdir(),'thesis-tests-'))
+const cli=join(home,'scripts/thesis.mjs')
+const project=join(base,'论文 project'),bib=join(project,'references/thesis.bib')
+function run(op,dir=project,other=[],ok=true){
+ const p=spawnSync(process.execPath,[cli,op,dir,...other],{encoding:'utf8',windowsHide:true})
+ assert.equal(p.status,ok?0:1,[op,p.error,p.stdout,p.stderr].join('\n'))
+ return p.stdout+p.stderr
+}
+console.log('Test output',base)
+run('init')
+run('init',project,[],false)
+assert(exists(join(project,'code/chapter04')))
+assert(exists(join(project,'figures/原始图片/TikZ')))
+assert(exists(join(project,'references/papers/中文文献')))
+assert(json(join(project,'.vscode/tasks.json')).tasks.some(t=>t.args.includes('watch')))
+const incoming=join(base,'zotero.bib')
+const update=s=>write(incoming,s,true)
+const doc='@book{demo,\n title={A}, year={2020}\n}'
+update(doc)
+run('zotero',project,['--from',incoming])
+assert(read(bib).includes('lamport1994'))
+assert(read(bib).includes(doc))
+const initial=read(bib)
+for(const bad of ['','@book{unfinished,',doc+'\n'+doc,doc+doc,doc.replace('demo','lamport1994'),doc.replace('year','file')]){
+ update(bad)
+ run('zotero',project,[],false)
+ assert.equal(read(bib),initial)
+}
+update(doc.replace('2020','2022'))
+write(bib,initial.replace('2020','2018'),true)
+run('zotero',project,[],false)
+assert(read(bib).includes('2018'))
+write(bib,initial,true)
+const image=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')
+const pic='figures/test.png'
+write(join(project,pic),image)
+write(join(project,'references/papers/private.txt'),'private')
+write(join(project,'data/raw/private.csv'),'private')
+const chapter=join(project,'chapters/01-introduction.tex'),first=read(chapter)
+run('watch',project,['--once'])
+assert(read(bib).includes('2022'))
+const rev=run('log').split(' ')[0]
+assert.match(rev,/^[a-f0-9]+$/)
+run('backup',project,['--enable'])
+assert.equal(run('log').trim().split('\n').length,1)
+write(chapter,first+'\n\\section{新增} $x^2=1$ \\includegraphics{figures/test.png}\n',true)
+run('backup')
+assert.equal(run('log').trim().split('\n').length,2)
+const dest=join(base,'recovered')
+run('restore',project,['--rev',rev,'--to',dest])
+assert.equal(read(join(dest,'chapters/01-introduction.tex')),first)
+assert.deepEqual(fs.readFileSync(join(dest,pic)),image)
+assert(!exists(join(dest,'data/raw/private.csv')))
+assert(!exists(join(dest,'references/papers/private.txt')))
+run('restore',project,['--rev',rev,'--to',dest],false)
+run('restore',project,['--rev',rev,'--to',join(project,'inside')],false)
+run('review')
+run('review',project,['--final'],false)
+const template=join(base,'school'),custom=join(base,'custom')
+const schoolTex='% !TeX program = lualatex\n\\documentclass{book}\n\\begin{document}\n\\include{body}\n\\end{document}'
+write(join(template,'entry.tex'),schoolTex)
+write(join(template,'body.tex'),'\\chapter{Body}')
+write(join(template,'.vscode/settings.json'),'{"existing":true}')
+write(join(template,'.git/config'),'private')
+run('init',custom,['--from',template])
+assert.equal(json(join(custom,'thesis.json')).engine,'lualatex')
+assert(!exists(join(custom,'.git/config')))
+write(join(custom,'school.json'),{className:'book',requiredText:['\\chapter{Body}'],order:['\\end{document}','\\begin{document}']})
+run('review',custom,['--rules','school.json'],false)
+assert(json(join(custom,'build/review.json')).issues.some(i=>i.level==='ERROR'&&i.msg.includes('顺序')))
+run('adopt',template)
+assert.equal(read(join(template,'entry.tex')),schoolTex)
+assert(json(join(template,'.vscode/settings.json')).existing)
+run('adopt',template,[],false)
+console.log('PASS init / inspect / adopt / sync / Git snapshots / restore / review')
+if(has('pandoc')){
+ run('export',project,['--bib','references/thesis.bib'])
+ const docx=join(project,'build/body.docx')
+ assert(fs.statSync(docx).size>1000)
+ run('export',project,[],false)
+ run('import',project,['--from',docx,'--to','chapters/word'])
+ const source=read(join(project,'chapters/word/content.tex'))
+ assert(source.includes('绪论')&&source.includes('x^{2}')&&source.includes('1994'))
+ const png=source.match(/\{(chapters\/word\/assets\/[^{}]+\.png)\}/)?.[1]
+ assert(png&&fs.readFileSync(join(project,png)).equals(image))
+ write(join(custom,'entry.tex'),'\\documentclass{book}\n\\begin{document}\\input{abstract}\\mainmatter\\include{content/intro}\\input{chapters/results}\\backmatter\\end{document}',true)
+ write(join(custom,'abstract.tex'),'ExcludeMe')
+ write(join(custom,'content/intro.tex'),'\\chapter{ChapterOne}')
+ write(join(custom,'chapters/results.tex'),'\\chapter{ChapterTwo}')
+ run('export',custom)
+ run('import',custom,['--from',join(custom,'build/body.docx'),'--to','chapters/readback'])
+ const mixed=read(join(custom,'chapters/readback/content.tex'))
+ assert(mixed.includes('ChapterOne')&&mixed.includes('ChapterTwo')&&!mixed.includes('ExcludeMe'))
+ run('import',project,['--from',docx,'--to','chapters/word'],false)
+ console.log('PASS Word / image / equation / citation')
+}else console.log('SKIP Word (install pandoc)')
+if(process.argv.includes('--tex')){
+ for(const preset of ['universal','xduts','sjtu']){
+   const p=join(base,preset)
+   run('init',p,['--template',preset])
+   run('build',p)
+   run('review',p)
+   assert(fs.statSync(join(p,'build/main.pdf')).size>1000)
+   assert(!read(join(p,'build/main.log')).includes('undefined citations'))
+   console.log('PASS PDF and review',preset)
+ }
+}

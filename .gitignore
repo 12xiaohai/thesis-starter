@@ -1,0 +1,9 @@
+node_modules/
+build/
+.thesis-local/
+*.zip
+*.log
+*.tmp
+.DS_Store
+.env*
+tests/output/
